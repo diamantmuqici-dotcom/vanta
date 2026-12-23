@@ -129,6 +129,9 @@ local DEFAULTS = {
     autoKill = false,
     autoKillRange = 180,
     targetPriority = "Smart",
+    resolver = true,
+    resolverMode = "Hybrid",
+    resolverPrediction = 0.12,
     fpsBoost = false,
     shotsToKill = true,
     showFov = true,
@@ -199,6 +202,8 @@ local DEFAULTS = {
     teamCheck = false,
     blacklist = {},
     autoSaveConfig = true,
+    profiles = {},
+    activeProfile = "",
     binds = {},
     bindModes = {},
     menuBind = "Key:RightShift",
@@ -258,6 +263,92 @@ function S.rebuildBlacklistIndex()
     S.blacklistIds = idx
 end
 
+S.PROFILE_META = { profiles = true, activeProfile = true, autoSaveConfig = true }
+S.PROFILE_LIMIT = 50
+
+function S.cleanProfileName(raw)
+    if type(raw) ~= "string" then return nil end
+    local clean = string.gsub(raw, "%c", "")
+    clean = string.match(clean, "^%s*(.-)%s*$") or ""
+    if clean == "" then return nil end
+    if #clean > 32 then clean = string.sub(clean, 1, 32) end
+    return clean
+end
+
+function S.validBindValue(v, allowEmpty)
+    if type(v) ~= "string" then return false end
+    if allowEmpty and v == "" then return true end
+    return v == "MouseButton2" or v == "MouseButton3" or (v:match("^Key:%w+$") ~= nil and v ~= "Key:Escape")
+end
+
+function S.copySettingValue(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, val in pairs(v) do out[k] = S.copySettingValue(val) end
+    return out
+end
+
+function S.sanitizeProfiles(raw)
+    local out, count = {}, 0
+    if type(raw) ~= "table" then return out end
+    for rawName, data in pairs(raw) do
+        local name = S.cleanProfileName(rawName)
+        if name and type(data) == "table" and count < S.PROFILE_LIMIT then
+            local clean = {}
+            for k, def in pairs(DEFAULTS) do
+                if not S.PROFILE_META[k] and data[k] ~= nil and type(data[k]) == type(def) then
+                    local v = data[k]
+                    if k == "binds" then
+                        local b = {}
+                        for feature, bind in pairs(v) do
+                            if type(feature) == "string" and type(DEFAULTS[feature]) == "boolean"
+                                and type(bind) == "string" and bind ~= "" then
+                                b[feature] = bind
+                            end
+                        end
+                        clean[k] = b
+                    elseif k == "bindModes" then
+                        local bm = {}
+                        for feature, mode in pairs(v) do
+                            if type(feature) == "string" and type(DEFAULTS[feature]) == "boolean"
+                                and (mode == "toggle" or mode == "hold") then
+                                bm[feature] = mode
+                            end
+                        end
+                        clean[k] = bm
+                    elseif k == "menuBind" then
+                        if S.validBindValue(v, false) then clean[k] = v end
+                    elseif k == "panicBind" then
+                        if S.validBindValue(v, true) then clean[k] = v end
+                    elseif k == "blacklist" then
+                        clean[k] = S.sanitizeBlacklist(v)
+                    else
+                        clean[k] = S.copySettingValue(v)
+                    end
+                end
+            end
+            out[name] = clean
+            count = count + 1
+        end
+    end
+    return out
+end
+
+function S.buildProfileSnapshot()
+    local snap = {}
+    for k, def in pairs(DEFAULTS) do
+        if not S.PROFILE_META[k] then
+            local v = C[k]
+            if v ~= nil and type(v) == type(def) then
+                snap[k] = S.copySettingValue(v)
+            else
+                snap[k] = S.copySettingValue(def)
+            end
+        end
+    end
+    return snap
+end
+
 local CONFIG_FILE = "robrunner_ollie_config.json"
 local RR_NAME = "VANTA"
 local RR_VERSION = "3.0.0"
@@ -294,12 +385,18 @@ function S.applyConfigData(data)
                 end
             elseif k == "blacklist" then
                 C.blacklist = S.sanitizeBlacklist(v)
+            elseif k == "profiles" then
+                C.profiles = S.sanitizeProfiles(v)
+            elseif k == "activeProfile" then
+                C.activeProfile = S.cleanProfileName(v) or ""
             else
                 C[k] = v
             end
         end
     end
     C.blacklist = S.sanitizeBlacklist(C.blacklist)
+    C.profiles = S.sanitizeProfiles(C.profiles)
+    C.activeProfile = S.cleanProfileName(C.activeProfile) or ""
     S.rebuildBlacklistIndex()
     return true
 end
@@ -319,6 +416,8 @@ local function saveConfig()
 end
 loadConfig()
 C.blacklist = S.sanitizeBlacklist(C.blacklist)
+C.profiles = S.sanitizeProfiles(C.profiles)
+C.activeProfile = S.cleanProfileName(C.activeProfile) or ""
 S.rebuildBlacklistIndex()
 
 -- ============================================================
@@ -683,14 +782,14 @@ local BIND_LABELS = {
     jumpEnabled = "Custom Jump Power", infiniteJump = "Infinite Jump", noclip = "Noclip",
     carFly = "Car Fly", voidProtect = "Void & Water Protection",
     autoLoot = "Auto Loot", autoSell = "Auto Sell (Fence)", fullbright = "Fullbright", teamCheck = "Team Check",
-    autoSwitch = "Auto Switch (Empty Mag)",
+    autoSwitch = "Auto Switch (Empty Mag)", resolver = "Resolver (Predict Target)",
     hitSound = "Hit Sound", killSound = "Kill Sound",
     headshotSound = "Headshot Sound", armorSound = "Armor Hit / Break Sound",
     downSound = "Down Sound", streakSound = "Kill Streak Sound", vehicleSound = "Vehicle Hit / Wreck Sound",
 }
 local BINDABLE_KEYS = {
     "aimbot", "triggerBot", "autoReload", "autoSwitch", "rapidFire", "nospread", "aimbotAutoFire", "wallbang", "visibleOnly",
-    "ignoreCivilians", "autoKill", "fpsBoost", "shotsToKill", "showFov", "teamCheck",
+    "ignoreCivilians", "autoKill", "resolver", "fpsBoost", "shotsToKill", "showFov", "teamCheck",
     "esp", "playerEsp", "civilianEsp", "boxEsp", "cornerBoxes", "healthBar", "nameEsp", "roleEsp",
     "distEsp", "weaponEsp", "tracerEsp",
     "chams", "chamsThroughWalls", "skeletonEsp", "armorEsp", "hpTextEsp", "bagEsp", "headDot", "offscreenEsp",
@@ -1991,6 +2090,160 @@ local function getAimPoint(char)
     return part
 end
 
+-- ============================================================
+-- RESOLVER: target movement prediction for aimbot / silent / auto kill
+-- ============================================================
+-- Modes:
+--   Hybrid      measured motion first, replicated velocity blended when it
+--               agrees (a spoofed high velocity cannot drag the aim point)
+--   Velocity    replicated AssemblyLinearVelocity / Velocity
+--   Delta       smoothed position delta sampled per frame
+--   MoveDir     Humanoid.MoveDirection * WalkSpeed
+--   LookVector  root CFrame.LookVector * WalkSpeed while moving
+--   Zero        no lead (anti-desync / stationary hold)
+do
+local RESOLVER_MODES = { "Hybrid", "Velocity", "Delta", "MoveDir", "LookVector", "Zero" }
+S.resolverModes = RESOLVER_MODES
+S.resolverState = S.resolverState or {}
+
+local function rrIsVec(v)
+    return type(v) == "Vector3" or (type(v) == "table" and v.X ~= nil and v.Y ~= nil and v.Z ~= nil)
+end
+
+local function rrZeroVec()
+    return Vector3.new(0, 0, 0)
+end
+
+local function rrReadVelocity(part)
+    if not part then return rrZeroVec() end
+    local okA, a = pcall(function() return part.AssemblyLinearVelocity end)
+    if okA and rrIsVec(a) then return a end
+    local okV, v = pcall(function() return part.Velocity end)
+    if okV and rrIsVec(v) then return v end
+    return rrZeroVec()
+end
+
+local function rrSampleTargetVelocity(st, basePos, now)
+    local dt = now - (st.lastT or now)
+    if not st.lastPos then
+        st.lastPos = basePos
+        st.lastT = now
+        return
+    end
+    if dt < 0.008 then return end
+    local delta = basePos - st.lastPos
+    local speed = delta.Magnitude / dt
+    if speed > 250 then
+        -- teleport or respawn jump: reset history instead of learning it
+        st.vel = rrZeroVec()
+        st.samples = 0
+    else
+        local raw = delta / dt
+        if (st.samples or 0) < 1 then
+            st.vel = raw
+        else
+            st.vel = st.vel:Lerp(raw, 0.45)
+        end
+        st.samples = math.min((st.samples or 0) + 1, 60)
+    end
+    st.lastPos = basePos
+    st.lastT = now
+end
+
+local function rrComputeResolverVelocity(char, part, st)
+    local passive = rrReadVelocity(part)
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if passive.Magnitude < 0.5 and root then
+        local rv = rrReadVelocity(root)
+        if rv.Magnitude >= 0.5 then passive = rv end
+    end
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local walkSpeed = hum and tonumber(hum.WalkSpeed) or 16
+    if walkSpeed ~= walkSpeed or walkSpeed < 0 or walkSpeed > 200 then walkSpeed = 16 end
+    local moveDir = rrZeroVec()
+    if hum then
+        local okM, md = pcall(function() return hum.MoveDirection end)
+        if okM and rrIsVec(md) then moveDir = md * walkSpeed end
+    end
+    local lookVec = rrZeroVec()
+    if root then
+        local okL, lv = pcall(function() return root.CFrame.LookVector end)
+        if okL and rrIsVec(lv) then lookVec = lv * walkSpeed end
+    end
+    local mode = C.resolverMode or "Hybrid"
+    if mode == "Zero" then return rrZeroVec() end
+    if mode == "Velocity" then return passive end
+    if mode == "Delta" then return st.vel or rrZeroVec() end
+    if mode == "MoveDir" then return moveDir end
+    if mode == "LookVector" then
+        if passive.Magnitude < 0.5 and moveDir.Magnitude < 0.5 then return rrZeroVec() end
+        return lookVec
+    end
+    -- Hybrid
+    local measured = st.vel or rrZeroVec()
+    local samples = st.samples or 0
+    local mSpeed = measured.Magnitude
+    local pSpeed = passive.Magnitude
+    if mSpeed > 250 then measured = rrZeroVec(); mSpeed = 0 end
+    if samples < 2 then
+        if pSpeed > 0.5 and pSpeed <= 120 then return passive end
+        if mSpeed > 0.5 then return measured end
+        if moveDir.Magnitude > 0.5 then return moveDir end
+        return rrZeroVec()
+    end
+    if mSpeed <= 0.5 then
+        -- measured still: reject an impossible/spoofed reported velocity
+        if pSpeed > 60 then return rrZeroVec() end
+        if pSpeed > 0.5 and pSpeed < 3 then return passive end
+        if moveDir.Magnitude > 0.5 then return moveDir end
+        return rrZeroVec()
+    end
+    if pSpeed > 0.5 and pSpeed < 150 then
+        local dot = measured.Unit:Dot(passive.Unit)
+        if dot > 0.25 then return measured:Lerp(passive, 0.3) end
+    end
+    return measured
+end
+
+local function rrPingLeadSeconds()
+    local okPing, ping = pcall(function()
+        local stats = game:GetService("Stats")
+        return stats.Network.ServerStatsItem["Data Ping"]:GetValue() / 1000
+    end)
+    if okPing and type(ping) == "number" and ping > 0 and ping < 0.5 then
+        return clamp(ping * 0.5, 0, 0.12)
+    end
+    return 0
+end
+
+function S.resolveAimPosition(char, part, basePos)
+    if not (C.resolver and part and basePos) then return basePos end
+    local now = os.clock()
+    if now - (S.resolverPruneAt or 0) > 5 then
+        S.resolverPruneAt = now
+        for p in pairs(S.resolverState) do
+            if not p.Parent then S.resolverState[p] = nil end
+        end
+    end
+    local st = S.resolverState[part]
+    if not st then
+        st = { lastPos = basePos, lastT = now, vel = rrZeroVec(), samples = 0 }
+        S.resolverState[part] = st
+    end
+    rrSampleTargetVelocity(st, basePos, now)
+    local vel = rrComputeResolverVelocity(char, part, st)
+    local maxSpeed = 120
+    local mag = vel.Magnitude
+    if mag > maxSpeed then vel = vel.Unit * maxSpeed end
+    local lead = clamp(tonumber(C.resolverPrediction) or 0.12, 0, 0.35) + rrPingLeadSeconds()
+    lead = clamp(lead, 0, 0.45)
+    local offset = vel * lead
+    if offset.Magnitude < 0.05 then return basePos end
+    return basePos + offset
+end
+S.rrIsVec = rrIsVec
+end
+
 local function rrEquipped()
     local store = rrStore()
     if not store then return nil end
@@ -2423,7 +2676,8 @@ local function rrSilentTargetNow()
     if skipCivilian(plr) or S.isBlacklisted(plr) then return nil end
     local part = getAimPoint(tchar) or thead or tchar:FindFirstChild("Head")
     if not (part and part.Parent) then return nil end
-    return { plr = plr, char = tchar, hum = thum, root = troot, head = thead, part = part, pos = part.Position }
+    local aimPos = S.resolveAimPosition(tchar, part, part.Position)
+    return { plr = plr, char = tchar, hum = thum, root = troot, head = thead, part = part, pos = aimPos }
 end
 S.rrSilentTargetNow = rrSilentTargetNow
 
@@ -2435,7 +2689,7 @@ local function rrRewriteFireArgs(args, argc)
     local target = rrSilentTargetNow()
     if target then
         local part = target.part
-        args[3] = rrBuildHits(origin, def, stats, target.char, part.Position, C.wallbang, part)
+        args[3] = rrBuildHits(origin, def, stats, target.char, target.pos or part.Position, C.wallbang, part)
         S.lastAimFire = tick()
         S.lastAimTarget = target.plr
         S.lastShotMode = "silent"
@@ -2543,11 +2797,12 @@ local function getAimbotTarget()
         local ok, tchar, thum, troot, thead = validTarget(plr)
         if ok and not skipCivilian(plr) and not S.isBlacklisted(plr) then
             local part = getAimPoint(tchar) or thead
-            local aimPos = part.Position
+            local basePos = part.Position
+            local aimPos = S.resolveAimPosition(tchar, part, basePos)
             local dir = aimPos - camPos
             local hiddenByWall = false
             if C.visibleOnly then
-                hiddenByWall = not hasLineOfSight(camPos, aimPos, { LP.Character, tchar })
+                hiddenByWall = not hasLineOfSight(camPos, basePos, { LP.Character, tchar })
             end
             if dir.Magnitude > 0.1 and dir.Magnitude <= 900 and not hiddenByWall then
                 local ang = math.deg(math.acos(clamp(look:Dot(dir.Unit), -1, 1)))
@@ -2556,7 +2811,7 @@ local function getAimbotTarget()
                     local score = isPriority and (ang - 180) or ang
                     if score < bestAng then
                         bestAng = score
-                        best = { plr = plr, char = tchar, hum = thum, root = troot, head = thead, pos = aimPos }
+                        best = { plr = plr, char = tchar, hum = thum, root = troot, head = thead, part = part, pos = aimPos }
                     end
                 end
             end
@@ -2592,13 +2847,14 @@ local function getTriggerTarget()
     if not ok then return nil end
     if skipCivilian(plr) or S.isBlacklisted(plr) then return nil end
     local part = getAimPoint(tchar) or thead
-    local aimPos = part.Position
+    local basePos = part.Position
+    local aimPos = S.resolveAimPosition(tchar, part, basePos)
     if C.visibleOnly then
         local cam = Workspace.CurrentCamera or Cam
         local from = (cam and cam.CFrame.Position) or (troot.Position + Vector3.new(0, 2, 0))
-        if not hasLineOfSight(from, aimPos, { LP.Character, tchar }) then return nil end
+        if not hasLineOfSight(from, basePos, { LP.Character, tchar }) then return nil end
     end
-    return { plr = plr, char = tchar, hum = thum, root = troot, head = thead, pos = aimPos }
+    return { plr = plr, char = tchar, hum = thum, root = troot, head = thead, part = part, pos = aimPos }
 end
 
 local function aimCameraAt(cam, pos, smooth, dt)
@@ -2635,7 +2891,7 @@ local function applyAimCamera(dt)
     if not cam then return end
     local part = getAimPoint(target.char) or target.head
     if not part then return end
-    target.pos = part.Position
+    target.pos = S.resolveAimPosition(target.char, part, part.Position)
     local smooth = mode == "Ragebot" and 1 or C.aimbotSmooth
     pcall(aimCameraAt, cam, target.pos, smooth, dt or 0.016)
 end
@@ -2671,7 +2927,11 @@ local function runAimbot(dt)
         akTarget = nil
     end
     if akTarget then
-        local aimPos = akTarget.pos or ((getAimPoint(akTarget.char) or akTarget.head).Position)
+        local akPart = (akTarget.part and akTarget.part.Parent) and akTarget.part
+            or getAimPoint(akTarget.char) or akTarget.head
+        local akBase = akPart and akPart.Position or akTarget.pos
+        local aimPos = akPart and S.resolveAimPosition(akTarget.char, akPart, akBase) or akBase
+        akTarget.part = akPart
         akTarget.pos = aimPos
         if C.aimbot and (mode == "Ragebot" or mode == "Camera") then
             S.aimTarget = akTarget
@@ -2703,7 +2963,11 @@ local function runAimbot(dt)
         S.silentAimTarget = nil
         return
     end
-    local aimPos = fireTarget.pos or ((getAimPoint(fireTarget.char) or fireTarget.head).Position)
+    local firePart = (fireTarget.part and fireTarget.part.Parent) and fireTarget.part
+        or getAimPoint(fireTarget.char) or fireTarget.head
+    local fireBase = firePart and firePart.Position or fireTarget.pos
+    local aimPos = firePart and S.resolveAimPosition(fireTarget.char, firePart, fireBase) or fireBase
+    fireTarget.part = firePart
     fireTarget.pos = aimPos
     S.aimTarget = fireTarget
     S.silentAimTarget = (C.aimbot and mode == "Silent") and fireTarget or nil
@@ -3098,7 +3362,9 @@ local function autoKillStep(dt)
     AK.target = target.plr
     S.autoKillTarget = target
     local aimPart = target.part or target.char:FindFirstChild("Head") or getAimPoint(target.char) or target.head
-    local aimPos = aimPart and aimPart.Position or target.pos
+    local aimBase = aimPart and aimPart.Position or target.pos
+    local aimPos = aimPart and S.resolveAimPosition(target.char, aimPart, aimBase) or aimBase
+    target.part = aimPart
     target.pos = aimPos
     -- strongest shot the client can send: head, through walls, fastest gate
     local fired, reason = rrFireAt(target.char, aimPos, { wallbang = true, rapid = true, aimPart = aimPart })
@@ -5456,11 +5722,16 @@ local function buildUI()
         { "toggle", "nospread", "No Spread (Noscopes)" },
         { "toggle", "teamCheck", "Team Check (skip teammates)" },
         { "info", "No gun in hand means no aimbot, trigger bot, auto kill or auto switch. Camera aims the view and Ragebot snaps it; Silent keeps the camera still and redirects ROB RUNNER's own Fire remote shots onto the target while holding Mouse1 (Auto Fire lets it fire itself). Auto Reload sends Reload only at 0 rounds; Auto Switch fires Equip for another loaded weapon instead of waiting out the reload timer. No Spread rebuilds every native Fire ray along the exact view-center line with zero cone, so unscoped noscopes and hipfire land on the crosshair. Visible Only skips targets behind walls. Ignore Civilians skips anyone who has not fired since spawning (FireFx shooter rule) across aimbot, trigger bot and auto kill. Team Check skips everyone on your own team for aimbot, trigger bot and auto kill. Wallbang sends target-part hits through cover. Trigger Bot fires on whoever is under your mouse or crosshair. Rapid Fire drops the fire-interval gate to a 0.03s floor. Anyone in a Green safezone is always skipped." },
+        { "section", "Resolver" },
+        { "toggle", "resolver", "Resolver (Lead Moving Targets)" },
+        { "dropdown", "resolverMode", "Resolver Mode", { "Hybrid", "Velocity", "Delta", "MoveDir", "LookVector", "Zero" } },
+        { "slider", "resolverPrediction", "Lead Time (s)", 0, 0.3, 0.01 },
+        { "info", "Resolver predicts where the target will be when the shot lands and leads aimbot, silent aim, trigger bot and auto kill by velocity x lead time, plus half your ping capped at 0.12s. Hybrid samples actual movement so a spoofed high velocity cannot drag the aim point off target; Velocity uses AssemblyLinearVelocity; Delta uses smoothed position change; MoveDir uses Humanoid.MoveDirection x WalkSpeed; LookVector leads along the root facing; Zero is a stationary hold for desync/anti-aim targets. Teleport jumps reset history instead of being learned. Lead Time 0.12s is the default; tune up for fast targets or high ping." },
         { "section", "Auto Kill" },
         { "toggle", "autoKill", "Auto Kill", true },
         { "slider", "autoKillRange", "Target Range", 30, 1000, 5 },
         { "dropdown", "targetPriority", "Target Priority", { "Smart", "Nearest", "Lowest HP", "Highest Bag", "Shooter", "Locked" } },
-        { "info", "Auto Kill always aims for the head, fires through walls at the fastest 0.03s gate, ignores camera FOV and visibleOnly and keeps a live lock instead of flipping every frame. Smart scores people facing you or low on health first; Nearest, Lowest HP, Highest Bag, Shooter (Criminal who fired) and Locked (priority target only) swap the score. Shots To Kill now counts armor as extra health." },
+        { "info", "Auto Kill always aims for the head, fires through walls at the fastest 0.03s gate, ignores camera FOV and visibleOnly and keeps a live lock instead of flipping every frame. Resolver leads the head point while targets move. Smart scores people facing you or low on health first; Nearest, Lowest HP, Highest Bag, Shooter (Criminal who fired) and Locked (priority target only) swap the score. Shots To Kill counts armor as extra health." },
         { "section", "Kill Info" },
         { "toggle", "shotsToKill", "Shots To Kill ESP" },
     })
@@ -5486,7 +5757,7 @@ local function buildUI()
         { "toggle", "chams", "Chams (Highlight)" },
         { "toggle", "chamsThroughWalls", "Chams Through Walls" },
         { "toggle", "skeletonEsp", "Skeleton ESP" },
-        { "info", "Chams paints a Highlight over each valid player in their role color (Police blue, Civilian gray, Criminal red) with a white outline; Chams Through Walls keeps it visible behind cover. Skeleton ESP draws joint lines for R15 and R6 rigs. Armor ESP reads the character Armor attribute (max 50) as a blue bar plus AR value; Health Text adds the numeric HP; Bag Value shows carried cash; Head Dot marks the head; Offscreen Arrows point at in-range players outside the viewport in role colors. Anyone in a Green safezone is tagged SAFE in the role line." },
+        { "info", "Chams paints a Highlight over each valid player in their role color (Police blue, Civilian gray, Criminal red) with a white outline; Chams Through Walls keeps it visible behind cover. Skeleton ESP draws joint lines for R15 and R6 rigs. Armor ESP reads the character Armor attribute (max 50) as a blue bar plus AR value; Health Text adds the numeric HP; Bag Value shows carried cash; Head Dot marks the head; Offscreen Arrows point at in-range players outside the viewport in role colors. Anyone in a Green safezone gets a [ SAFE ZONE ] tag above their name." },
         { "section", "World" },
         { "toggle", "vehicleEsp", "Car ESP" },
         { "toggle", "lootEsp", "Loot / Prompt ESP" },
@@ -6386,7 +6657,7 @@ local function buildUI()
     local BIND_GROUPS = {
         { "COMBAT", {
             "aimbot", "triggerBot", "autoReload", "autoSwitch", "rapidFire", "nospread", "aimbotAutoFire", "wallbang", "visibleOnly",
-            "ignoreCivilians", "autoKill", "fpsBoost", "shotsToKill", "showFov", "teamCheck",
+            "ignoreCivilians", "autoKill", "resolver", "fpsBoost", "shotsToKill", "showFov", "teamCheck",
         } },
         { "VISUALS", {
             "esp", "playerEsp", "civilianEsp", "boxEsp", "cornerBoxes", "healthBar", "armorEsp", "hpTextEsp",
@@ -6454,11 +6725,14 @@ local function buildUI()
         local capText = #caps > 0 and table.concat(caps, " + ") or "basic"
         local activeText = #active > 0 and table.concat(active, ", ") or "none"
         local panicText = (type(C.panicBind) == "string" and C.panicBind ~= "") and bindLabel(C.panicBind) or "none"
+        local profileText = (C.activeProfile ~= "" and C.activeProfile) or "custom"
+        local profileCount = 0
+        for _ in pairs(C.profiles or {}) do profileCount = profileCount + 1 end
         ui.configStatus.Text = string.format(
-            "%s v%s  //  ACTIVE FEATURES (%d): %s\nBINDS: %d / %d    MENU KEY: %s    PANIC KEY: %s    EXECUTOR: %s\nCONFIG FILE: %s    AUTO-SAVE: %s",
-            RR_NAME, RR_VERSION, #active, activeText, bindCount, #BINDABLE_KEYS,
+            "%s v%s  //  CONFIG: %s  //  ACTIVE FEATURES (%d): %s\nBINDS: %d / %d    MENU KEY: %s    PANIC KEY: %s    EXECUTOR: %s\nCONFIG FILE: %s    AUTO-SAVE: %s    SAVED CONFIGS: %d",
+            RR_NAME, RR_VERSION, profileText, #active, activeText, bindCount, #BINDABLE_KEYS,
             bindLabel(C.menuBind or "Key:RightShift"), panicText, capText,
-            CONFIG_FILE, C.autoSaveConfig and "ON" or "OFF"
+            CONFIG_FILE, C.autoSaveConfig and "ON" or "OFF", profileCount
         )
     end
     S.updateConfigStatus = updateConfigStatus
@@ -6485,11 +6759,121 @@ local function buildUI()
     end
     S.applyConfigToWidgets = applyConfigToWidgets
 
-    local PROFILES = {
+    local function resetCurrentSettings()
+        releaseAllHolds()
+        for k, v in pairs(DEFAULTS) do
+            if not S.PROFILE_META[k] then
+                if type(v) == "table" then
+                    C[k] = {}
+                else
+                    C[k] = v
+                end
+            end
+        end
+    end
+
+    function S.listProfileNames()
+        local names = {}
+        for name in pairs(C.profiles or {}) do names[#names + 1] = tostring(name) end
+        table.sort(names, function(a, b)
+            local la, lb = string.lower(a), string.lower(b)
+            if la == lb then return a < b end
+            return la < lb
+        end)
+        return names
+    end
+
+    function S.saveProfile(rawName)
+        local name = S.cleanProfileName(rawName)
+        if not name then toast("type a config name first") return false end
+        C.profiles = C.profiles or {}
+        local count = 0
+        for _ in pairs(C.profiles) do count = count + 1 end
+        local existed = C.profiles[name] ~= nil
+        if not existed and count >= S.PROFILE_LIMIT then
+            toast("config limit reached (" .. S.PROFILE_LIMIT .. ")")
+            return false
+        end
+        C.profiles[name] = S.buildProfileSnapshot()
+        C.activeProfile = name
+        saveConfig()
+        S.saveDirty = false
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+        if S.updateConfigStatus then pcall(S.updateConfigStatus) end
+        toast((existed and "updated config: " or "saved config: ") .. name)
+        return true
+    end
+
+    function S.loadProfile(rawName)
+        local name = S.cleanProfileName(rawName)
+        local snap = name and C.profiles and C.profiles[name]
+        if type(snap) ~= "table" then
+            toast("config not found: " .. tostring(rawName))
+            return false
+        end
+        resetCurrentSettings()
+        for k, def in pairs(DEFAULTS) do
+            if not S.PROFILE_META[k] and snap[k] ~= nil and type(snap[k]) == type(def) then
+                C[k] = S.copySettingValue(snap[k])
+            end
+        end
+        C.blacklist = S.sanitizeBlacklist(C.blacklist)
+        C.binds = C.binds or {}
+        C.bindModes = C.bindModes or {}
+        C.activeProfile = name
+        S.rebuildBlacklistIndex()
+        applyConfigToWidgets()
+        refreshAllFeatures()
+        saveConfig()
+        S.saveDirty = false
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+        toast("loaded config: " .. name)
+        return true
+    end
+
+    function S.renameProfile(rawOld, rawNew)
+        local oldName = S.cleanProfileName(rawOld)
+        local newName = S.cleanProfileName(rawNew)
+        if not (oldName and C.profiles and C.profiles[oldName]) then
+            toast("config not found: " .. tostring(rawOld))
+            return false
+        end
+        if not newName then toast("type a new config name first") return false end
+        if newName == oldName then toast("config name unchanged") return false end
+        if C.profiles[newName] then toast("config already exists: " .. newName) return false end
+        C.profiles[newName] = C.profiles[oldName]
+        C.profiles[oldName] = nil
+        if C.activeProfile == oldName then C.activeProfile = newName end
+        saveConfig()
+        S.saveDirty = false
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+        if S.updateConfigStatus then pcall(S.updateConfigStatus) end
+        toast("renamed config: " .. oldName .. " -> " .. newName)
+        return true
+    end
+
+    function S.deleteProfile(rawName)
+        local name = S.cleanProfileName(rawName)
+        if not (name and C.profiles and C.profiles[name]) then
+            toast("config not found: " .. tostring(rawName))
+            return false
+        end
+        C.profiles[name] = nil
+        if C.activeProfile == name then C.activeProfile = "" end
+        saveConfig()
+        S.saveDirty = false
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+        if S.updateConfigStatus then pcall(S.updateConfigStatus) end
+        toast("deleted config: " .. name)
+        return true
+    end
+
+    local BUILTIN_PRESETS = {
         Legit = {
             aimbot = false, autoKill = false, triggerBot = false, wallbang = false, rapidFire = false,
             autoSwitch = true, ignoreCivilians = true, visibleOnly = true, teamCheck = false,
             aimbotMode = "Camera", aimbotPart = "Head", aimbotSmooth = 0.35, autoReload = true, nospread = true,
+            resolver = true, resolverMode = "Hybrid", resolverPrediction = 0.1,
             esp = true, playerEsp = true, civilianEsp = false, boxEsp = true, cornerBoxes = true,
             healthBar = true, armorEsp = true, hpTextEsp = true, nameEsp = true, roleEsp = true,
             distEsp = true, weaponEsp = true, bagEsp = true, skeletonEsp = false, chams = false,
@@ -6503,6 +6887,7 @@ local function buildUI()
             aimbot = true, aimbotMode = "Ragebot", aimbotAutoFire = true, aimbotPart = "Head", aimbotFov = 360,
             autoKill = true, autoKillRange = 450, targetPriority = "Smart", wallbang = true, rapidFire = true,
             nospread = true, autoReload = true, autoSwitch = true, triggerBot = false, ignoreCivilians = true,
+            resolver = true, resolverMode = "Hybrid", resolverPrediction = 0.14,
             visibleOnly = false, teamCheck = false, esp = true, playerEsp = true, civilianEsp = true,
             boxEsp = true, cornerBoxes = true, healthBar = true, armorEsp = true, hpTextEsp = true,
             nameEsp = true, roleEsp = true, distEsp = true, weaponEsp = true, bagEsp = true,
@@ -6514,18 +6899,22 @@ local function buildUI()
         },
     }
     local function applyProfile(name)
-        local p = PROFILES[name]
+        local p = BUILTIN_PRESETS[name]
         if not p then return end
         releaseAllHolds()
         for k, v in pairs(p) do
-            if DEFAULTS[k] ~= nil and type(DEFAULTS[k]) == type(v) then C[k] = v end
+            if DEFAULTS[k] ~= nil and type(DEFAULTS[k]) == type(v) then
+                C[k] = S.copySettingValue(v)
+            end
         end
+        C.activeProfile = ""
         applyConfigToWidgets()
         refreshAllFeatures()
         S.saveDirty = true
         saveConfig()
         S.saveDirty = false
-        toast("profile applied: " .. name)
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+        toast("preset applied: " .. name .. " (unsaved - save as a named config)")
     end
 
     local function exportConfigToClipboard()
@@ -6553,6 +6942,7 @@ local function buildUI()
         S.saveDirty = true
         saveConfig()
         S.saveDirty = false
+        if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
         toast("config imported from clipboard")
     end
 
@@ -6564,22 +6954,20 @@ local function buildUI()
             S.saveDirty = false
             toast("config saved to " .. CONFIG_FILE)
         end },
-        { "button", "Load Config From Disk", "LOAD CONFIG", function()
+        { "button", "Load Config From Disk (current state)", "LOAD CONFIG", function()
             loadConfig()
             applyConfigToWidgets()
             refreshAllFeatures()
             S.saveDirty = false
-            toast("config loaded")
+            if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+            toast("config loaded from disk")
         end },
-        { "button", "Reset Everything To Defaults", "RESET CONFIG", function()
-            releaseAllHolds()
-            for k, v in pairs(DEFAULTS) do
-                if type(v) == "table" then
-                    C[k] = {}
-                else
-                    C[k] = v
-                end
-            end
+        { "button", "Reset Current Settings To Defaults (saved configs stay)", "RESET CONFIG", function()
+            local keptProfiles = S.copySettingValue(C.profiles or {})
+            local keptActive = C.activeProfile or ""
+            resetCurrentSettings()
+            C.profiles = keptProfiles
+            C.activeProfile = keptActive
             S.capturingBind = nil
             S.capturingMenu = false
             S.capturingPanic = false
@@ -6587,7 +6975,8 @@ local function buildUI()
             refreshAllFeatures()
             saveConfig()
             S.saveDirty = false
-            toast("config reset to defaults")
+            if S.refreshProfilesUI then pcall(S.refreshProfilesUI) end
+            toast("current settings reset to defaults")
         end },
         { "button", "Clear Every Key / Mouse Bind", "CLEAR BINDS", function()
             releaseAllHolds()
@@ -6603,9 +6992,9 @@ local function buildUI()
             toast("all binds cleared")
         end },
         { "toggle", "autoSaveConfig", "Auto-Save Changes (config file)" },
-        { "section", "Quick Profiles" },
-        { "button", "Legit profile: camera aim, subtle ESP, no auto kill", "APPLY LEGIT", function() applyProfile("Legit") end },
-        { "button", "Rage profile: ragebot, auto kill, wallbang, rapid fire", "APPLY RAGE", function() applyProfile("Rage") end },
+        { "section", "Quick Presets (Unsaved)" },
+        { "button", "Legit preset: camera aim, subtle ESP, no auto kill", "APPLY LEGIT", function() applyProfile("Legit") end },
+        { "button", "Rage preset: ragebot, auto kill, wallbang, rapid fire", "APPLY RAGE", function() applyProfile("Rage") end },
         { "section", "Config Transfer" },
         { "button", "Copy the whole config to the clipboard as JSON", "EXPORT CONFIG", exportConfigToClipboard },
         { "button", "Load a config JSON from the clipboard", "IMPORT CONFIG", importConfigFromClipboard },
@@ -6638,6 +7027,212 @@ local function buildUI()
     })
     local configScroll = configPage:FindFirstChild("List")
     if configScroll then
+        local profilePanel = inst("Frame", {
+            Name = "SavedConfigsPanel",
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            LayoutOrder = 5,
+        }, configScroll)
+        local panelLayout = Instance.new("UIListLayout")
+        panelLayout.Padding = UDim.new(0, 8)
+        panelLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        panelLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+        panelLayout.Parent = profilePanel
+
+        addSection(profilePanel, 1, "Saved Configs")
+
+        local nameRow = makeRow(profilePanel, 2, 52)
+        local nameBox = inst("TextBox", {
+            Name = "ProfileNameBox",
+            Size = UDim2.new(1, -194, 0, 28),
+            Position = UDim2.new(0, 14, 0.5, -14),
+            BackgroundColor3 = THEME.field,
+            BorderSizePixel = 0,
+            Text = "",
+            PlaceholderText = "Config name (e.g. TDM Rage, Legit Farm)",
+            PlaceholderColor3 = Color3.fromRGB(95, 102, 120),
+            Font = Enum.Font.Code,
+            TextSize = 12,
+            TextColor3 = THEME.text,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ClearTextOnFocus = false,
+        }, nameRow)
+        local namePad = Instance.new("UIPadding")
+        namePad.PaddingLeft = UDim.new(0, 8)
+        namePad.PaddingRight = UDim.new(0, 8)
+        namePad.Parent = nameBox
+        addCorner(nameBox, 6)
+        addStroke(nameBox, THEME.line, 1, 0.1)
+        local saveBtn = inst("TextButton", {
+            Name = "ProfileSaveButton",
+            Size = UDim2.new(0, 150, 0, 28),
+            Position = UDim2.new(1, -164, 0.5, -14),
+            BackgroundColor3 = Color3.fromRGB(50, 24, 32),
+            BorderSizePixel = 0,
+            Text = "SAVE AS CONFIG",
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = THEME.accent,
+            AutoButtonColor = false,
+        }, nameRow)
+        addCorner(saveBtn, 6)
+        addStroke(saveBtn, THEME.accent, 1, 0.55)
+        saveBtn.MouseEnter:Connect(function() saveBtn.BackgroundColor3 = Color3.fromRGB(64, 28, 38) end)
+        saveBtn.MouseLeave:Connect(function() saveBtn.BackgroundColor3 = Color3.fromRGB(50, 24, 32) end)
+        saveBtn.MouseButton1Click:Connect(function()
+            if S.saveProfile(nameBox.Text) then nameBox.Text = "" end
+        end)
+        nameBox.FocusLost:Connect(function(enterPressed)
+            if enterPressed and nameBox.Text ~= "" then
+                if S.saveProfile(nameBox.Text) then nameBox.Text = "" end
+            end
+        end)
+
+        local rowsHost = inst("Frame", {
+            Name = "ProfileRows",
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            LayoutOrder = 3,
+        }, profilePanel)
+        local rowsLayout = Instance.new("UIListLayout")
+        rowsLayout.Padding = UDim.new(0, 6)
+        rowsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        rowsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+        rowsLayout.Parent = rowsHost
+
+        local countLabel = addInfo(profilePanel, 4, "")
+
+        S.profileUI = {
+            panel = profilePanel,
+            nameBox = nameBox,
+            rowsHost = rowsHost,
+            rowsLayout = rowsLayout,
+            countLabel = countLabel,
+        }
+
+        function S.refreshProfilesUI()
+            local pui = S.profileUI
+            if not (pui and pui.rowsHost) then return end
+            for _, child in ipairs(pui.rowsHost:GetChildren()) do
+                if child ~= pui.rowsLayout then
+                    pcall(function() child:Destroy() end)
+                end
+            end
+            local names = S.listProfileNames()
+            if pui.countLabel then
+                local activeName = (C.activeProfile ~= "" and C.activeProfile) or "custom / unsaved"
+                pui.countLabel.Text = tostring(#names) .. " / " .. tostring(S.PROFILE_LIMIT)
+                    .. " saved configs. Active: " .. activeName
+                    .. ". Type a name above and press SAVE AS CONFIG to capture every feature, slider, dropdown, sound, bind and blacklist."
+                    .. " Edit a row name and press RENAME to rename it, LOAD to apply it, DELETE to remove it."
+            end
+            if #names == 0 then
+                inst("TextLabel", {
+                    Name = "ProfileEmptyState",
+                    Size = UDim2.new(1, 0, 0, 34),
+                    BackgroundTransparency = 1,
+                    LayoutOrder = 1,
+                    Text = "  No saved configs yet. Type a name above and press SAVE AS CONFIG.",
+                    Font = Enum.Font.Gotham,
+                    TextSize = 11,
+                    TextColor3 = THEME.muted,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                }, pui.rowsHost)
+                return
+            end
+            local function profileBtn(parent, text, xOff, w, style)
+                local bg, fg, stroke, trans
+                if style == "load" then
+                    bg, fg, stroke, trans = Color3.fromRGB(50, 24, 32), THEME.accent, THEME.accent, 0.55
+                elseif style == "delete" then
+                    bg, fg, stroke, trans = Color3.fromRGB(42, 20, 26), THEME.danger, THEME.danger, 0.35
+                else
+                    bg, fg, stroke, trans = THEME.field, THEME.text, THEME.line, 0.1
+                end
+                local btn = inst("TextButton", {
+                    Name = "Profile" .. text .. "Button",
+                    Size = UDim2.new(0, w, 0, 28),
+                    Position = UDim2.new(1, xOff, 0.5, -14),
+                    BackgroundColor3 = bg,
+                    BorderSizePixel = 0,
+                    Text = text,
+                    Font = Enum.Font.GothamBold,
+                    TextSize = 9,
+                    TextColor3 = fg,
+                    AutoButtonColor = false,
+                    ZIndex = 5,
+                }, parent)
+                addCorner(btn, 5)
+                addStroke(btn, stroke, 1, trans)
+                btn.MouseEnter:Connect(function()
+                    if style == "load" then btn.BackgroundColor3 = Color3.fromRGB(64, 28, 38)
+                    elseif style == "delete" then btn.BackgroundColor3 = Color3.fromRGB(58, 24, 32)
+                    else btn.BackgroundColor3 = THEME.rowHi end
+                end)
+                btn.MouseLeave:Connect(function()
+                    btn.BackgroundColor3 = bg
+                end)
+                return btn
+            end
+            for idx, name in ipairs(names) do
+                local active = (C.activeProfile == name)
+                local row = inst("Frame", {
+                    Name = "ProfileRow_" .. tostring(idx),
+                    Size = UDim2.new(1, 0, 0, 46),
+                    BackgroundColor3 = active and THEME.rowHi or THEME.row,
+                    BorderSizePixel = 0,
+                    LayoutOrder = idx,
+                }, pui.rowsHost)
+                addCorner(row, 6)
+                if active then addStroke(row, THEME.accent, 1, 0.35) end
+                local dot = inst("Frame", {
+                    Name = "ActiveDot",
+                    Size = UDim2.new(0, 8, 0, 8),
+                    Position = UDim2.new(0, 9, 0.5, -4),
+                    BackgroundColor3 = active and THEME.accent or THEME.line,
+                    BorderSizePixel = 0,
+                }, row)
+                addCorner(dot, 4)
+                local box = inst("TextBox", {
+                    Name = "ProfileName_" .. tostring(idx),
+                    Size = UDim2.new(1, -258, 0, 26),
+                    Position = UDim2.new(0, 22, 0.5, -13),
+                    BackgroundColor3 = THEME.field,
+                    BorderSizePixel = 0,
+                    Text = name,
+                    Font = Enum.Font.Code,
+                    TextSize = 12,
+                    TextColor3 = active and THEME.accent or THEME.text,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    ClearTextOnFocus = false,
+                    ZIndex = 4,
+                }, row)
+                local boxPad = Instance.new("UIPadding")
+                boxPad.PaddingLeft = UDim.new(0, 8)
+                boxPad.PaddingRight = UDim.new(0, 8)
+                boxPad.Parent = box
+                addCorner(box, 5)
+                addStroke(box, active and THEME.accent or THEME.line, 1, active and 0.25 or 0.1)
+                local loadBtn = profileBtn(row, "LOAD", -244, 68, "load")
+                local renameBtn = profileBtn(row, "RENAME", -168, 80, "neutral")
+                local deleteBtn = profileBtn(row, "DELETE", -82, 68, "delete")
+                loadBtn.MouseButton1Click:Connect(function()
+                    S.loadProfile(name)
+                end)
+                renameBtn.MouseButton1Click:Connect(function()
+                    S.renameProfile(name, box.Text)
+                end)
+                deleteBtn.MouseButton1Click:Connect(function()
+                    S.deleteProfile(name)
+                end)
+            end
+        end
+        S.refreshProfilesUI()
+
         ui.configStatus = addInfo(configScroll, 9000, "checking config...")
     end
     updateConfigStatus()
@@ -6998,6 +7593,8 @@ local function teardown()
     pcall(function() releaseAllHolds() end)
     pcall(function() if S.uninstallFireHook then S.uninstallFireHook() end end)
     pcall(function() if S.SOUND and S.SOUND.cleanup then S.SOUND.cleanup() end end)
+    pcall(function() S.resolverState = {} end)
+    pcall(function() S.profileUI = nil end)
 
     -- hand the character back to the game's movement controller
     pcall(function()

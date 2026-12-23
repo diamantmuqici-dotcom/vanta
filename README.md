@@ -32,3 +32,11 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/diamantmuqici-dotcom/
 COMBAT · VISUALS · MOVEMENT · VEHICLE · LOOT · TARGETS · BLACKLIST · PREVIEW · BINDS · CONFIG
 
 Config saves to `robrunner_ollie_config.json`.
+
+## Config
+
+The CONFIG tab has a Saved Configs panel: type a name and press SAVE AS CONFIG to capture every feature, slider, dropdown, sound, bind and blacklist entry. Each row has an editable name box plus LOAD, RENAME and DELETE. Up to 50 named configs are stored inside the same config file and survive re-exec. Quick Presets (Legit / Rage) are unsaved starting points; reset defaults leaves saved configs intact.
+
+## Resolver
+
+COMBAT -> Resolver leads aimbot, silent aim, trigger bot and auto kill by target velocity × lead time plus half ping. Modes: Hybrid (measured motion, rejects spoofed velocity), Velocity, Delta, MoveDir, LookVector, Zero.
