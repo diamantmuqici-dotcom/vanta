@@ -4,7 +4,7 @@
 
 local URLS = {
     "https://raw.githubusercontent.com/diamantmuqici-dotcom/vanta/main/RobRunner.lua",
-    "https://cdn.jsdelivr.net/gh/diamantmuqici-dotcom/vanta@main/RobRunner.lua",
+    "https://cdn.jsdelivr.net/gh/diamantmuqici-dotcom/vanta@1c54b0e/RobRunner.lua",
     "https://files.catbox.moe/hkx4ih.lua",
     "http://127.0.0.1:8787/RobRunner.lua",
 }
