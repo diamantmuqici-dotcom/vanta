@@ -45,3 +45,14 @@ COMBAT -> Resolver leads aimbot, silent aim, trigger bot and auto kill by target
 ## Sounds
 
 The CONFIG tab exposes 50 shared hit/kill sound presets, led by `neverlose`, `gamesense`, `skeet`, `rust`, `uwu`. Every preset is a different real recorded clip stored under `sounds/<name>.wav`; `rust` is the Rust headshot sound and is used for both hit and kill when selected. On first play (and on startup for the seven configured cues) the hub fetches the WAV from GitHub raw or jsDelivr into `rr_ollie_snd_<name>.wav`, loads it with `getcustomasset`, and falls back to the built-in synth or pitched rbxasset sounds only if the executor cannot write custom assets or the download fails. Switching presets prunes unused WAVs. The Loader's Catbox mirror only serves `RobRunner.lua`, so `sounds/*.wav` still come from GitHub raw or jsDelivr.
+
+## Movement Safety Guard
+
+After the server-side movement audit update, every movement runtime path clamps to stale-proof limits even when an old saved config or over-range profile carries a higher number:
+
+- Walk Speed clamped to 8-24, Jump Power to 20-60, Spin Speed to 90-360 deg/s.
+- Infinite Jump vertical boost capped at 60 with a 0.30s cooldown.
+- Character Fly total velocity capped at 20 studs/s, velocity-only, no PlatformStand and no CFrame write.
+- Car Fly drives with `AssemblyLinearVelocity` only: horizontal 30, vertical 12, no `PivotTo` model teleport; releasing keys lets the car settle with normal physics.
+- Auto Loot reach capped at 12 studs and each prompt's own `MaxActivationDistance`, maximum two prompts per pass, 1s per-prompt cooldown.
+- Saved profiles are sanitized and over-cap profile values are clamped by the widget bounds on load. Noclip still toggles character `CanCollide` and remains a high-risk toggle; it is off by default and is not shielded by the speed clamps.

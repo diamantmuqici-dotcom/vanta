@@ -160,7 +160,7 @@ local DEFAULTS = {
     espMaxDist = 600,
     -- movement
     spinbot = false,
-    spinSpeed = 720,
+    spinSpeed = 360,
     speedEnabled = false,
     walkSpeed = 16,
     jumpEnabled = false,
@@ -168,18 +168,18 @@ local DEFAULTS = {
     noclip = false,
     infiniteJump = false,
     fly = false,
-    flySpeed = 40,
+    flySpeed = 20,
     -- vehicle
     carFly = false,
-    carFlySpeed = 80,
-    carFlyVertical = 45,
+    carFlySpeed = 30,
+    carFlyVertical = 12,
     voidProtect = true,
     -- loot
     autoLoot = false,
     autoSell = false,
     autoSellMin = 0,
     lootFilter = "Quest, Key, Bomb",
-    lootRange = 26,
+    lootRange = 12,
     -- sounds (50 real recorded presets shared by every cue, fetched lazily)
     hitSound = true,
     killSound = true,
@@ -3133,15 +3133,21 @@ local function firePrompt(prompt)
 end
 
 local LOOT_PROMPT_COOLDOWN = 1.0
+local LOOT_SAFE_RANGE = 12
+local LOOT_MAX_PER_STEP = 2
 S.lootNext = S.lootNext or setmetatable({}, { __mode = "k" })
+S.LOOT_SAFE_RANGE = LOOT_SAFE_RANGE
 
 local function collectPromptsAround(point, radius, respectFilter)
     if not point then return 0 end
     local count = 0
     local prompts = S.prompts or {}
     local now = tick()
+    local reach = clamp(tonumber(radius) or 0, 0, LOOT_SAFE_RANGE)
+    if reach <= 0 then return 0 end
     S.lootNext = S.lootNext or setmetatable({}, { __mode = "k" })
     for _, prompt in ipairs(prompts) do
+        if count >= LOOT_MAX_PER_STEP then break end
         if prompt and prompt.Parent and prompt.Enabled ~= false then
             local parent = prompt.Parent
             local okPos, pos = pcall(function()
@@ -3149,7 +3155,9 @@ local function collectPromptsAround(point, radius, respectFilter)
                 if parent:IsA("Attachment") and parent.Parent then return parent.Parent.Position end
                 return nil
             end)
-            if okPos and pos and (pos - point).Magnitude <= radius then
+            local maxAct = tonumber(prompt.MaxActivationDistance) or reach
+            local safeReach = math.min(reach, maxAct, LOOT_SAFE_RANGE)
+            if okPos and pos and safeReach > 0 and (pos - point).Magnitude <= safeReach then
                 local label = tostring(prompt.ObjectText or "") .. " " .. tostring(prompt.ActionText or "") .. " " .. tostring(parent.Name or "")
                 if promptIsLoot(prompt, parent) and not (respectFilter and isFilteredLoot(label)) then
                     if now >= (S.lootNext[prompt] or 0) then
@@ -3170,7 +3178,7 @@ local function autoLootStep(now)
     local char, hum, root = getChar()
     if not root then return end
     if #(S.prompts or {}) == 0 then return end
-    collectPromptsAround(root.Position, tonumber(C.lootRange) or 26, true)
+    collectPromptsAround(root.Position, tonumber(C.lootRange) or LOOT_SAFE_RANGE, true)
 end
 
 -- ============================================================
@@ -3475,8 +3483,21 @@ S.flyActive = false
 S.spinWasOn = false
 S.speedWasOn = false
 S.jumpWasOn = false
-local FLY_STEALTH_CAP = 42
+local FLY_STEALTH_CAP = 20
 S.FLY_STEALTH_CAP = FLY_STEALTH_CAP
+-- Server-side movement audits mostly look for sustained speeds or jumps above
+-- ordinary humanoid/car limits. Every runtime path clamps to these caps even
+-- when a saved config or slider carries a higher number.
+local MOVEMENT_SAFE = {
+    walkSpeed = 24,
+    jumpPower = 60,
+    spinSpeed = 360,
+    flySpeed = FLY_STEALTH_CAP,
+    carFlySpeed = 30,
+    carFlyVertical = 12,
+    jumpCooldown = 0.30,
+}
+S.MOVEMENT_SAFE = MOVEMENT_SAFE
 
 local function setNoclip(enabled)
     local char = getChar()
@@ -3534,7 +3555,7 @@ local function movementRuntime(dt)
                 S.spinAngle = math.atan2(-(lv.X or 0), -(lv.Z or -1))
             end
             pcall(function() hum.AutoRotate = false end)
-            local speed = tonumber(C.spinSpeed) or 720
+            local speed = clamp(tonumber(C.spinSpeed) or MOVEMENT_SAFE.spinSpeed, 90, MOVEMENT_SAFE.spinSpeed)
             S.spinAngle = (S.spinAngle or 0) + math.rad(speed) * dt
             local pos = root.Position
             local vel = root.AssemblyLinearVelocity
@@ -3548,21 +3569,27 @@ local function movementRuntime(dt)
             S.spinWasOn = false
         end
 
-        -- walk speed, restoring the original when switched off
+        -- walk speed, clamped under the movement audit and restored when off
         if C.speedEnabled then
             if not S.speedWasOn or S.speedChar ~= char then
                 S.speedWasOn = true
                 S.speedChar = char
                 S.speedOriginal = hum.WalkSpeed
+                S.speedApplied = nil
             end
-            hum.WalkSpeed = tonumber(C.walkSpeed) or 16
+            local want = clamp(tonumber(C.walkSpeed) or 16, 8, MOVEMENT_SAFE.walkSpeed)
+            if S.speedApplied ~= want or hum.WalkSpeed ~= want then
+                hum.WalkSpeed = want
+                S.speedApplied = want
+            end
         elseif S.speedWasOn then
             pcall(function() hum.WalkSpeed = tonumber(S.speedOriginal) or 16 end)
             S.speedWasOn = false
             S.speedChar = nil
+            S.speedApplied = nil
         end
 
-        -- jump power, restoring the original when switched off
+        -- jump power, clamped so custom values cannot ask for impossible jumps
         if C.jumpEnabled then
             if not S.jumpWasOn or S.jumpChar ~= char then
                 S.jumpWasOn = true
@@ -3572,9 +3599,14 @@ local function movementRuntime(dt)
                     jumpPower = hum.JumpPower,
                     jumpHeight = hum.JumpHeight,
                 }
+                S.jumpApplied = nil
             end
-            hum.UseJumpPower = true
-            hum.JumpPower = tonumber(C.jumpPower) or 50
+            local wantJ = clamp(tonumber(C.jumpPower) or 50, 20, MOVEMENT_SAFE.jumpPower)
+            if S.jumpApplied ~= wantJ or hum.UseJumpPower ~= true or hum.JumpPower ~= wantJ then
+                hum.UseJumpPower = true
+                hum.JumpPower = wantJ
+                S.jumpApplied = wantJ
+            end
         elseif S.jumpWasOn then
             local orig = S.jumpOriginal or {}
             pcall(function()
@@ -3584,6 +3616,7 @@ local function movementRuntime(dt)
             end)
             S.jumpWasOn = false
             S.jumpChar = nil
+            S.jumpApplied = nil
         end
     end
 
@@ -3597,8 +3630,8 @@ local function movementRuntime(dt)
     end
 
     -- character fly: velocity-only mover. No PlatformStand, no state override
-    -- and no CFrame teleport, with speed capped under the game's own
-    -- slide/air limits so the server sees ordinary physics replication.
+    -- and no CFrame teleport, with total speed clamped to the safe cap so the
+    -- server sees ordinary short-interval physics replication.
     if C.fly and char and hum and root and hum.Health > 0 and not hum.Sit then
         if not S.flyActive then
             S.flyActive = true
@@ -3608,7 +3641,8 @@ local function movementRuntime(dt)
         local speed = clamp(tonumber(C.flySpeed) or FLY_STEALTH_CAP, 4, FLY_STEALTH_CAP)
         local flat = Vector3.new(move.X, 0, move.Z)
         if flat.Magnitude > 1 then flat = flat.Unit end
-        local drive = flat * speed + Vector3.new(0, (tonumber(vertical) or 0) * speed * 0.72, 0)
+        local verticalRate = speed * 0.5
+        local drive = flat * speed + Vector3.new(0, (tonumber(vertical) or 0) * verticalRate, 0)
         -- cancel one gravity step so hover holds and the drive stays responsive
         local grav = tonumber(Workspace.Gravity) or 196.2
         local vel = drive + Vector3.new(0, grav * dt, 0)
@@ -3623,39 +3657,48 @@ local function movementRuntime(dt)
 end
 
 local function carFlyRuntime(dt)
-    if not C.carFly then return end
-    local vehicle, seat, char, hum = getSeatedVehicle()
-    if not (vehicle and seat) then return end
-    if UserInputService:GetFocusedTextBox() then return end
-    local move, vertical = getMoveKeys()
-    if move.Magnitude < 0.01 and vertical == 0 then
-        -- still hold the car steady against gravity while the mode is armed
-        local anchor = vehicle.PrimaryPart or seat
-        if anchor then pcall(function() anchor.AssemblyLinearVelocity = Vector3.zero end) end
+    if not C.carFly then
+        S.carFlyActive = false
         return
     end
-    local okPivot, pivot = pcall(function() return vehicle:GetPivot() end)
-    if not okPivot then return end
-    local speed = tonumber(C.carFlySpeed) or 80
-    local vSpeed = tonumber(C.carFlyVertical) or 45
-    local newPos = pivot.Position + move * speed * dt + Vector3.new(0, vertical * vSpeed * dt, 0)
+    local vehicle, seat, char, hum = getSeatedVehicle()
+    if not (vehicle and seat) then
+        S.carFlyActive = false
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then return end
+    local anchor = vehicle.PrimaryPart or seat
+    if not anchor then return end
+    S.carFlyActive = true
+    local move, vertical = getMoveKeys()
+    if move.Magnitude < 0.01 and vertical == 0 then
+        -- no keys: let the car settle with normal physics instead of freezing
+        -- or teleporting the model, which movement audits treat as flight.
+        return
+    end
+    local speed = clamp(tonumber(C.carFlySpeed) or MOVEMENT_SAFE.carFlySpeed, 5, MOVEMENT_SAFE.carFlySpeed)
+    local vSpeed = clamp(tonumber(C.carFlyVertical) or MOVEMENT_SAFE.carFlyVertical, 2, MOVEMENT_SAFE.carFlyVertical)
+    local flat = Vector3.new(move.X, 0, move.Z)
+    if flat.Magnitude > 1 then flat = flat.Unit end
+    local drive = flat * speed + Vector3.new(0, (tonumber(vertical) or 0) * vSpeed, 0)
     if C.voidProtect then
-        if newPos.Y < -20 then return end
-        local hit = groundHit(newPos, { vehicle, LP.Character }, 55, 170)
-        if hit and isWaterHit(hit) and newPos.Y < hit.Position.Y + 4 then
-            newPos = Vector3.new(newPos.X, hit.Position.Y + 4, newPos.Z)
+        local pivotPos = anchor.Position or (anchor.CFrame and anchor.CFrame.Position)
+        if pivotPos then
+            local nextPos = pivotPos + drive * math.max(dt, 0.016)
+            if nextPos.Y < -20 then
+                drive = Vector3.new(0, 0, 0)
+            else
+                local hit = groundHit(nextPos, { vehicle, LP.Character }, 55, 170)
+                if hit and isWaterHit(hit) and nextPos.Y < hit.Position.Y + 4 and drive.Y <= 0 then
+                    drive = Vector3.new(drive.X, 0, drive.Z)
+                end
+            end
         end
     end
     pcall(function()
-        vehicle:PivotTo(CFrame.new(newPos) * pivot.Rotation)
+        anchor.AssemblyLinearVelocity = drive
+        anchor.AssemblyAngularVelocity = Vector3.zero
     end)
-    local anchor = vehicle.PrimaryPart or seat
-    if anchor then
-        pcall(function()
-            anchor.AssemblyLinearVelocity = Vector3.zero
-            anchor.AssemblyAngularVelocity = Vector3.zero
-        end)
-    end
 end
 
 trackConn(UserInputService.JumpRequest:Connect(function()
@@ -3666,11 +3709,13 @@ trackConn(UserInputService.JumpRequest:Connect(function()
     if not C.infiniteJump then return end
     local char, hum, root = getChar()
     if root and hum and hum.Health > 0 and not hum.Sit then
-        root.AssemblyLinearVelocity = Vector3.new(
-            root.AssemblyLinearVelocity.X,
-            math.max(tonumber(C.jumpPower) or 50, 50),
-            root.AssemblyLinearVelocity.Z
-        )
+        local now = tick()
+        if now - (S.lastInfJump or -1e9) < MOVEMENT_SAFE.jumpCooldown then return end
+        S.lastInfJump = now
+        local vel = root.AssemblyLinearVelocity
+        local cap = clamp(tonumber(C.jumpPower) or 50, 50, MOVEMENT_SAFE.jumpPower)
+        local y = math.min(math.max(tonumber(vel.Y) or 0, cap), MOVEMENT_SAFE.jumpPower)
+        root.AssemblyLinearVelocity = Vector3.new(vel.X, y, vel.Z)
     end
 end))
 
@@ -5854,37 +5899,37 @@ local function buildUI()
     })
 
     buildSpecPage("MOVEMENT", {
-        { "section", "Character" },
+        { "section", "Character (Safe Caps)" },
         { "toggle", "spinbot", "Spinbot (Character)" },
-        { "slider", "spinSpeed", "Spin Speed (deg/s)", 90, 2160, 30 },
+        { "slider", "spinSpeed", "Spin Speed (deg/s, Cap 360)", 90, 360, 30 },
         { "toggle", "fly", "Character Fly (Stealth)" },
-        { "slider", "flySpeed", "Fly Speed (Stealth Cap 42)", 10, 42, 2 },
+        { "slider", "flySpeed", "Fly Speed (Stealth Cap 20)", 8, 20, 1 },
         { "toggle", "speedEnabled", "Custom Walk Speed" },
-        { "slider", "walkSpeed", "Walk Speed", 8, 220, 1 },
+        { "slider", "walkSpeed", "Walk Speed (Safe Cap 24)", 8, 24, 1 },
         { "toggle", "jumpEnabled", "Custom Jump Power" },
-        { "slider", "jumpPower", "Jump Power", 20, 400, 2 },
-        { "toggle", "infiniteJump", "Infinite Jump" },
-        { "toggle", "noclip", "Noclip" },
+        { "slider", "jumpPower", "Jump Power (Safe Cap 60)", 20, 60, 2 },
+        { "toggle", "infiniteJump", "Infinite Jump (Capped + Cooldown)" },
+        { "toggle", "noclip", "Noclip (High Risk)" },
         { "section", "Controls" },
-        { "info", "Character fly uses W A S D, Space to rise, LeftControl (or C) to descend and hovers in place. It moves with smooth velocity only (no PlatformStand, no CFrame teleport) and caps total speed at 42 studs/s under the game's slide/air caps so the server does not rubberband you back. Car fly needs you seated in a VehicleSeat. Controls are read even while the menu is open unless a text box is focused." },
+        { "info", "Movement safety guard clamps every active preset to plausible limits: Walk Speed 24, Jump Power 60, Fly 20 total, Spin 360 deg/s, Car Fly 30/12, Infinite Jump 60 with a 0.30s cooldown. Character fly uses W A S D, Space to rise, LeftControl (or C) to descend and velocity-only motion (no PlatformStand, no CFrame teleport). Car fly drives the seated vehicle with AssemblyLinearVelocity only, no PivotTo teleport; keys drive, release lets the car settle, and Void Protect refuses downward water/void pushes. Noclip still toggles CanCollide on character parts, which servers with strict movement audits may treat as an exploit, so keep it off on monitored servers. Controls are read even while the menu is open unless a text box is focused." },
     })
 
     buildSpecPage("VEHICLE", {
         { "section", "Car Fly" },
         { "toggle", "carFly", "Car Fly (sit in any car)", true },
-        { "slider", "carFlySpeed", "Car Fly Speed", 10, 300, 2 },
-        { "slider", "carFlyVertical", "Car Fly Vertical Speed", 5, 200, 1 },
+        { "slider", "carFlySpeed", "Car Fly Speed (Safe Cap 30)", 10, 30, 1 },
+        { "slider", "carFlyVertical", "Car Fly Vertical Speed (Cap 12)", 4, 12, 1 },
         { "toggle", "voidProtect", "Void & Water Protection" },
-        { "info", "Car Fly moves the whole vehicle model with camera-relative keys. Protection blocks downward motion into water and below the map." },
+        { "info", "Car Fly velocity-drives the seated vehicle with camera-relative WASD, Space to rise, LeftControl/C to descend. No PivotTo or CFrame teleport; releasing keys lets normal vehicle physics settle. Caps: horizontal 30, vertical 12. Protection refuses downward movement into water and blocks downward commands below the map." },
     })
 
     buildSpecPage("LOOT", {
-        { "toggle", "autoLoot", "Auto Loot Nearby" },
-        { "slider", "lootRange", "Loot Range", 5, 120, 1 },
+        { "toggle", "autoLoot", "Auto Loot Nearby (Safe Reach)" },
+        { "slider", "lootRange", "Loot Range (Safe Cap 12)", 2, 12, 1 },
         { "textbox", "lootFilter", "Never Pick Up / Loot Filter", "comma separated: Quest, Key, Bomb" },
         { "toggle", "autoSell", "Auto Sell Bag at Fence" },
         { "slider", "autoSellMin", "Auto Sell Min Bag Value", 0, 5000, 50 },
-        { "info", "Auto Loot tracks every ProximityPrompt in Workspace, including interior sites like the Jewelry store, fires enabled loot prompts inside range and throttles each prompt. Panel prompts (Fence, shops, wardrobe) and ServerEnabled=false prompts are never fired. Auto Sell calls Fence.Sell and refreshes Fence.Info only while you stand within 18 studs of the harbor Fence with a non-empty bag worth at least Min Bag Value (0 = sell anything); it does not move your character." },
+        { "info", "Auto Loot tracks every ProximityPrompt in Workspace, including interior sites like the Jewelry store, fires enabled loot prompts within the 12-stud safe reach and inside each prompt's own MaxActivationDistance, max two prompts per pass, and throttles each prompt. Panel prompts (Fence, shops, wardrobe) and ServerEnabled=false prompts are never fired. Auto Sell calls Fence.Sell and refreshes Fence.Info only while you stand within 18 studs of the harbor Fence with a non-empty bag worth at least Min Bag Value (0 = sell anything); it does not move your character." },
     })
 
     -- ============================================================
@@ -7711,6 +7756,10 @@ local function teardown()
             pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
         end
         S.flyActive = false
+        S.carFlyActive = false
+        S.lastInfJump = nil
+        S.speedApplied = nil
+        S.jumpApplied = nil
     end)
 
     -- restore world look
