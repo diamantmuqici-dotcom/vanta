@@ -26,6 +26,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/diamantmuqici-dotcom/
 
 - `RobRunner.lua` — full hub (VANTA v3.0.0).
 - `VANTA_Loader.lua` — fetches `RobRunner.lua` from GitHub raw, jsDelivr, Catbox, then local test URL.
+- `sounds/*.wav` — 50 real recorded hit/kill presets (16-bit mono 44.1 kHz), fetched by the hub at runtime.
 
 ## Tabs
 
@@ -40,3 +41,7 @@ The CONFIG tab has a Saved Configs panel: type a name and press SAVE AS CONFIG t
 ## Resolver
 
 COMBAT -> Resolver leads aimbot, silent aim, trigger bot and auto kill by target velocity × lead time plus half ping. Modes: Hybrid (measured motion, rejects spoofed velocity), Velocity, Delta, MoveDir, LookVector, Zero.
+
+## Sounds
+
+The CONFIG tab exposes 50 shared hit/kill sound presets, led by `neverlose`, `gamesense`, `skeet`, `rust`, `uwu`. Every preset is a different real recorded clip stored under `sounds/<name>.wav`; `rust` is the Rust headshot sound and is used for both hit and kill when selected. On first play (and on startup for the seven configured cues) the hub fetches the WAV from GitHub raw or jsDelivr into `rr_ollie_snd_<name>.wav`, loads it with `getcustomasset`, and falls back to the built-in synth or pitched rbxasset sounds only if the executor cannot write custom assets or the download fails. Switching presets prunes unused WAVs. The Loader's Catbox mirror only serves `RobRunner.lua`, so `sounds/*.wav` still come from GitHub raw or jsDelivr.

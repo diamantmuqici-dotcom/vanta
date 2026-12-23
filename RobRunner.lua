@@ -180,7 +180,7 @@ local DEFAULTS = {
     autoSellMin = 0,
     lootFilter = "Quest, Key, Bomb",
     lootRange = 26,
-    -- sounds (50 synthesized presets shared by every cue)
+    -- sounds (50 real recorded presets shared by every cue, fetched lazily)
     hitSound = true,
     killSound = true,
     hitSoundName = "neverlose",
@@ -1262,15 +1262,19 @@ S.getPlayerRole = getPlayerRole
 S.ROLE_STYLE = ROLE_STYLE
 
 -- ============================================================
--- CUSTOM HIT / KILL SOUNDS (50 synthesized presets, shared catalog)
+-- CUSTOM HIT / KILL SOUNDS (50 real recorded presets, shared catalog)
 -- ============================================================
 local function initSoundModule()
     local SOUND = {}
     S.SOUND = SOUND
 
-    -- Every preset is rendered to a small 16-bit mono WAV at runtime, written
-    -- with writefile and loaded through getcustomasset. Hit and kill pickers
-    -- share this exact catalog. First five are the house names.
+    -- Every preset downloads its real recorded WAV from the VANTA repo
+    -- (sounds/<name>.wav: Rust headshot for rust, game/cheat hitmarkers for
+    -- the rest), written with writefile and loaded through getcustomasset.
+    -- The synth catalog below is only the offline / no-network fallback, and
+    -- buildWav stays intact for tests and for executors that cannot download
+    -- binary assets. Hit and kill pickers share this exact catalog. First
+    -- five are the house names.
     local CATALOG = {
         { name = "neverlose", wave = "bell", f1 = 1568, f2 = 1568, dur = 0.17, attack = 0.002, decay = 7, noise = 0.02, harm = 0.35, fmRatio = 2.76, fmIndex = 0.5, vol = 0.9 },
         { name = "gamesense", wave = "tri", f1 = 880, f2 = 660, dur = 0.12, attack = 0.002, decay = 9, noise = 0.15, harm = 0.2, fmRatio = 2, fmIndex = 0.2, vol = 0.85 },
@@ -1440,17 +1444,68 @@ local function initSoundModule()
         return out
     end
 
+    local REMOTE_BASES = {
+        "https://raw.githubusercontent.com/diamantmuqici-dotcom/vanta/main/sounds/",
+        "https://cdn.jsdelivr.net/gh/diamantmuqici-dotcom/vanta@main/sounds/",
+    }
+    SOUND.remoteBaseUrls = REMOTE_BASES
+    SOUND.remoteHits = 0
+    SOUND.synthHits = 0
+
+    local function isWavBytes(body)
+        return type(body) == "string" and #body > 1000
+            and string.sub(body, 1, 4) == "RIFF"
+            and string.sub(body, 9, 12) == "WAVE"
+    end
+
+    local function fetchRemoteWav(name)
+        local file = slug(name) .. ".wav"
+        for _, base in ipairs(REMOTE_BASES) do
+            local ok, body = pcall(function() return game:HttpGet(base .. file, true) end)
+            if ok and isWavBytes(body) then return body end
+        end
+        -- some executors only expose syn.request or the global request
+        if type(syn) == "table" and type(syn.request) == "function" then
+            for _, base in ipairs(REMOTE_BASES) do
+                local ok, res = pcall(function() return syn.request({ Url = base .. file, Method = "GET" }) end)
+                if ok and type(res) == "table" and isWavBytes(res.Body) then return res.Body end
+            end
+        end
+        if type(request) == "function" then
+            for _, base in ipairs(REMOTE_BASES) do
+                local ok, res = pcall(function() return request({ Url = base .. file, Method = "GET" }) end)
+                if ok and type(res) == "table" and isWavBytes(res.Body) then return res.Body end
+            end
+        end
+        return nil
+    end
+
     local function resolveAsset(name)
         local spec = BY_NAME[name] or CATALOG[1]
         local cached = urlCache[spec.name]
         if cached then return cached, spec, nil end
         if writefile and getcustomasset then
             local path = "rr_ollie_snd_" .. slug(spec.name) .. ".wav"
-            local okW = pcall(function()
-                local bytes = SOUND.buildWav(spec.name)
-                writefile(path, bytes)
-            end)
-            if okW then
+            local wrote = false
+            local remote = fetchRemoteWav(spec.name)
+            if remote then
+                local okW = pcall(function() writefile(path, remote) end)
+                if okW then
+                    wrote = true
+                    SOUND.remoteHits = SOUND.remoteHits + 1
+                end
+            end
+            if not wrote then
+                local okW = pcall(function()
+                    local bytes = SOUND.buildWav(spec.name)
+                    writefile(path, bytes)
+                end)
+                if okW then
+                    wrote = true
+                    SOUND.synthHits = SOUND.synthHits + 1
+                end
+            end
+            if wrote then
                 writtenFiles[path] = spec.name
                 local okU, url = pcall(getcustomasset, path)
                 if okU and type(url) == "string" and #url > 0 then
@@ -1463,6 +1518,19 @@ local function initSoundModule()
         return id, spec, speed
     end
 
+    function SOUND.prefetch(names)
+        if not (writefile and getcustomasset) then return 0 end
+        local count, seen = 0, {}
+        for _, name in ipairs(names or {}) do
+            if BY_NAME[name] and not seen[name] then
+                seen[name] = true
+                local url, _, speed = resolveAsset(name)
+                if url and not speed then count = count + 1 end
+            end
+        end
+        return count
+    end
+
     local KINDS = { "hit", "kill", "headshot", "armor", "down", "streak", "vehicle" }
     local KIND_CFG = {
         hit = { toggle = "hitSound", name = "hitSoundName" },
@@ -1473,6 +1541,22 @@ local function initSoundModule()
         streak = { toggle = "streakSound", name = "streakSoundName" },
         vehicle = { toggle = "vehicleSound", name = "vehicleSoundName" },
     }
+
+    function SOUND.schedulePrefetch()
+        if not (task and type(task.spawn) == "function") then return end
+        task.spawn(function()
+            local names = {}
+            for _, kind in ipairs(KINDS) do
+                local cfg = KIND_CFG[kind]
+                if cfg and (writefile and getcustomasset) then
+                    local nm = C[cfg.name]
+                    if BY_NAME[nm] then names[#names + 1] = nm end
+                end
+            end
+            SOUND.prefetch(names)
+        end)
+    end
+
     local pools, poolIdx, lastPlay = {}, {}, {}
     local poolSize = { hit = 4, kill = 2, headshot = 2, armor = 2, down = 2, streak = 2, vehicle = 2 }
     local minGap = { hit = 0.03, kill = 0.05, headshot = 0.05, armor = 0.05, down = 0.05, streak = 0.08, vehicle = 0.05 }
@@ -1590,6 +1674,7 @@ local function initSoundModule()
     end
 end
 initSoundModule()
+if S.SOUND and S.SOUND.schedulePrefetch then pcall(S.SOUND.schedulePrefetch) end
 
 S.skeletonEdges = {
     { "Head", "UpperTorso" },
@@ -7016,7 +7101,7 @@ local function buildUI()
         { "toggle", "vehicleSound", "Vehicle Wreck Sound (Vehicle + Wreck)" },
         { "dropdown", "vehicleSoundName", "Vehicle Preset", S.SOUND.names },
         { "slider", "soundVolume", "Master Sound Volume", 0, 3, 0.05 },
-        { "info", "Each preset renders to a custom WAV at runtime through writefile + getcustomasset. If the executor lacks either, it falls back to built-in rbxasset sounds pitched per preset. Unused preset WAVs are deleted when you switch, and every cue shares the same 50-name catalog. HitConfirm supplies Head, Broke/Armor, Result and Vehicle; KillFeed plus the Streak attribute supplies streak cues." },
+        { "info", "Each preset fetches its real recorded WAV from the VANTA repo (sounds/<name>.wav) into a custom asset through writefile + getcustomasset; rust is the Rust headshot clip, and all 50 presets are different recordings. If the executor lacks either or the download fails, it renders the built-in synth fallback and, failing that, pitches builtin rbxasset sounds per preset. Unused preset WAVs are deleted when you switch, and every cue shares the same 50-name catalog. HitConfirm supplies Head, Broke/Armor, Result and Vehicle; KillFeed plus the Streak attribute supplies streak cues." },
         { "section", "Performance" },
         { "toggle", "fpsBoost", "FPS Boost (Gray Walls)" },
         { "info", "Turns every map wall and part flat gray with SmoothPlastic and strips wall decals/textures while on. Toggle off to restore the original look." },
