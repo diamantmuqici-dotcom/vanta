@@ -10,10 +10,10 @@ Direct:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/diamantmuqici-dotcom/vanta/main/RobRunner.lua"))()
 ```
 
-CDN mirror (pinned to the sound release build):
+CDN mirror (pinned to the current movement-guard build):
 
 ```lua
-loadstring(game:HttpGet("https://cdn.jsdelivr.net/gh/diamantmuqici-dotcom/vanta@1c54b0e/RobRunner.lua"))()
+loadstring(game:HttpGet("https://cdn.jsdelivr.net/gh/diamantmuqici-dotcom/vanta@f316904/RobRunner.lua"))()
 ```
 
 Loader with fallback mirrors:
