@@ -7469,8 +7469,8 @@ function __VH.buildUI()
             end
         end
     end
-    tabSearch.TextChanged:Connect(function(text)
-        applyTabFilter(text)
+    tabSearch:GetPropertyChangedSignal("Text"):Connect(function()
+        applyTabFilter(tabSearch.Text)
     end)
     ui.applyTabFilter = applyTabFilter
 
