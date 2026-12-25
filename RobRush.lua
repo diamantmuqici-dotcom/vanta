@@ -3025,25 +3025,12 @@ function __VH.rrRaycastParams()
     local ignore = {}
     local char = LP.Character
     if char then table.insert(ignore, char) end
-    for _, name in ipairs({ "Effects", "Loot", "Zones", "VantaCustomCharacter" }) do
+    for _, name in ipairs({ "Effects", "Loot", "Zones" }) do
         local obj = Workspace:FindFirstChild(name)
         if obj then table.insert(ignore, obj) end
     end
     params.FilterDescendantsInstances = ignore
     return params
-end
-
--- Local cosmetic rig must never block the hub's own aim rays or line-of-sight.
-function __VH.rrAddCosmeticIgnore(ignore)
-    if type(ignore) ~= "table" then return ignore end
-    local model = Workspace:FindFirstChild("VantaCustomCharacter")
-    if model then
-        for _, item in ipairs(ignore) do
-            if item == model then return ignore end
-        end
-        table.insert(ignore, model)
-    end
-    return ignore
 end
 
 function __VH.rrBuildHits(origin, def, stats, targetChar, aimPos, wallbang, aimPart)
@@ -3577,7 +3564,7 @@ S.weaponInfoFromId = __VH.weaponInfoFromId
 function __VH.rayParams(ignore)
     local p = RaycastParams.new()
     p.FilterType = Enum.RaycastFilterType.Exclude
-    p.FilterDescendantsInstances = __VH.rrAddCosmeticIgnore(ignore or {})
+    p.FilterDescendantsInstances = ignore or {}
     p.IgnoreWater = false
     return p
 end
@@ -3684,9 +3671,11 @@ S.rrGunReady = __VH.rrGunReady
 -- ============================================================
 -- CUSTOM CHARACTERS + GUN COLOR (local-only cosmetics)
 -- ============================================================
--- Both systems are client-side visuals: the custom character is a local rig
--- welded to HumanoidRootPart (the real character is hidden with
--- LocalTransparencyModifier), and gun color recolors only local weapon parts
+-- Both systems are client-side visuals. The custom character is rendered in a
+-- hidden ViewportFrame overlay under the same protected parent as the menu:
+-- the rig is drawn at the HumanoidRootPart position by a viewport camera that
+-- copies the active camera, so nothing is added to Workspace and no character
+-- part property is ever written. Gun color recolors only local weapon parts
 -- (held Tool, camera viewmodel, near-player weapon model). Nothing here
 -- writes network state, so hitboxes, damage and server ammo stay untouched.
 local CUSTOM_CHARACTERS = {
@@ -3698,13 +3687,77 @@ local CUSTOM_CHARACTERS = {
     "Crimson Oni",
 }
 S.customCharacters = CUSTOM_CHARACTERS
-S.customCharacterHidden = S.customCharacterHidden or setmetatable({}, { __mode = "k" })
 
-local CUSTOM_MODEL_NAME = "VantaCustomCharacter"
+local CUSTOM_MODEL_NAME = "Rig"
+local CUSTOM_MODEL_SCALE = 1.3
+local CUSTOM_FEET_Y = -2.5
+local CUSTOM_OVERLAY_ORDER = 2147483640
+
+function __VH.ccDestroyLayer()
+    if S.customCharacterGui then
+        pcall(function() S.customCharacterGui:Destroy() end)
+    end
+    S.customCharacterGui = nil
+    S.customCharacterViewport = nil
+    S.customCharacterCamera = nil
+    S.customCharacterWorld = nil
+end
+
+function __VH.ccEnsureLayer()
+    local g = S.customCharacterGui
+    if g and g.Parent and S.customCharacterViewport and S.customCharacterViewport.Parent
+        and S.customCharacterCamera and S.customCharacterWorld then
+        return true
+    end
+    __VH.ccDestroyLayer()
+    local ok, built = pcall(function()
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "Overlay"
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = CUSTOM_OVERLAY_ORDER
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+        local view = Instance.new("ViewportFrame")
+        view.Name = "View"
+        view.Size = UDim2.new(1, 0, 1, 0)
+        view.Position = UDim2.new(0, 0, 0, 0)
+        view.BackgroundTransparency = 1
+        view.BorderSizePixel = 0
+        view.Visible = false
+        view.Ambient = Color3.fromRGB(190, 190, 190)
+        view.LightColor = Color3.fromRGB(250, 250, 250)
+        view.LightDirection = Vector3.new(-1, -2, -1)
+        view.Parent = gui
+
+        local cam = Instance.new("Camera")
+        cam.Name = "ViewCamera"
+        cam.CFrame = CFrame.new(0, 20, 20)
+        cam.FieldOfView = 70
+        cam.Parent = view
+
+        local world = Instance.new("WorldModel")
+        world.Name = "Stage"
+        world.Parent = view
+        view.CurrentCamera = cam
+
+        __VH.protect(gui)
+        S.customCharacterGui = gui
+        S.customCharacterViewport = view
+        S.customCharacterCamera = cam
+        S.customCharacterWorld = world
+        return gui.Parent ~= nil
+    end)
+    if not ok or not built then
+        __VH.ccDestroyLayer()
+        return false
+    end
+    return true
+end
 
 function __VH.ccPart(model, name, size, cf, color, material, shape, transparency)
     local p = Instance.new("Part")
-    p.Name = "VantaChar_" .. tostring(name)
+    p.Name = "Part"
     p.Size = size
     p.CFrame = cf
     p.Color = color
@@ -3867,18 +3920,35 @@ local CUSTOM_CHARACTER_BUILDERS = {
     end,
 }
 
-function __VH.ccHideOriginal(char)
-    if not (char and char.Parent) then return end
-    for _, d in ipairs(char:GetDescendants()) do
-        -- keep equipped Tools (weapons) visible so Gun Color still shows
-        if d:IsA("BasePart") and S.customCharacterHidden[d] == nil and not d:FindFirstAncestorOfClass("Tool") then
-            local ok, orig = pcall(function() return d.LocalTransparencyModifier end)
-            if ok then
-                S.customCharacterHidden[d] = orig
-                pcall(function() d.LocalTransparencyModifier = 1 end)
+-- Scale the built rig about its feet so the overlay rig covers the visible
+-- avatar silhouette, while the invisible root anchor stays at the model pivot
+-- where PivotTo expects it.
+function __VH.ccScaleModel(model, rootCF, handOffset, batParts)
+    local k = CUSTOM_MODEL_SCALE
+    local feet = Vector3.new(0, CUSTOM_FEET_Y, 0)
+    local anchor = model.PrimaryPart
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") and d ~= anchor then
+            local rel = rootCF:ToObjectSpace(d.CFrame)
+            local pos = feet + (rel.Position - feet) * k
+            d.Size = d.Size * k
+            d.CFrame = rootCF * (CFrame.new(pos) * (rel - rel.Position))
+        end
+    end
+    local function scaleLocal(cf)
+        if not cf then return cf end
+        local pos = feet + (cf.Position - feet) * k
+        return CFrame.new(pos) * (cf - cf.Position)
+    end
+    if handOffset then handOffset = scaleLocal(handOffset) end
+    if batParts then
+        for _, entry in ipairs(batParts) do
+            if entry.offset then
+                entry.offset = CFrame.new(entry.offset.Position * k) * (entry.offset - entry.offset.Position)
             end
         end
     end
+    return handOffset, batParts
 end
 
 function S.clearCustomCharacter()
@@ -3891,11 +3961,8 @@ function S.clearCustomCharacter()
     S.customCharacterRootPart = nil
     S.customCharacterChar = nil
     S.customCharacterChoice = nil
-    for part, orig in pairs(S.customCharacterHidden) do
-        if part then
-            pcall(function() part.LocalTransparencyModifier = orig end)
-        end
-        S.customCharacterHidden[part] = nil
+    if S.customCharacterViewport then
+        pcall(function() S.customCharacterViewport.Visible = false end)
     end
 end
 
@@ -3912,10 +3979,10 @@ function S.applyCustomCharacter()
         return false
     end
     if S.customCharacterModel and S.customCharacterRootPart == root and S.customCharacterChoice == choice then
-        __VH.ccHideOriginal(char)
         return true
     end
     S.clearCustomCharacter()
+    if not __VH.ccEnsureLayer() then return false end
     local model = Instance.new("Model")
     model.Name = CUSTOM_MODEL_NAME
     local okBuild, handOffset, batParts = pcall(builder, model, root.CFrame)
@@ -3923,14 +3990,17 @@ function S.applyCustomCharacter()
         pcall(function() model:Destroy() end)
         return false
     end
-    model.Parent = Workspace
+    local okScale, scaledHand, scaledBat = pcall(__VH.ccScaleModel, model, root.CFrame, handOffset, batParts)
+    if okScale then
+        handOffset, batParts = scaledHand, scaledBat
+    end
+    model.Parent = S.customCharacterWorld
     S.customCharacterModel = model
     S.customCharacterHand = handOffset
     S.customCharacterBat = batParts
     S.customCharacterRootPart = root
     S.customCharacterChar = char
     S.customCharacterChoice = choice
-    __VH.ccHideOriginal(char)
     return true
 end
 
@@ -3949,7 +4019,28 @@ function S.customCharacterStep(dt)
         S.applyCustomCharacter()
         if not S.customCharacterModel then return end
     end
-    __VH.ccHideOriginal(char)
+    local view = S.customCharacterViewport
+    local viewCam = S.customCharacterCamera
+    local cam = Workspace.CurrentCamera or Cam
+    if not (view and viewCam and cam) then return end
+    local camCF = cam.CFrame
+    local toRoot = root.Position - camCF.Position
+    local dist = toRoot.Magnitude
+    -- Hidden in first person (the engine already hides the visible avatar
+    -- there) and whenever world geometry sits between camera and character.
+    local visible = dist > 2.4
+    if visible then
+        local okRay, hit = pcall(function()
+            return Workspace:Raycast(camCF.Position, toRoot, __VH.rrRaycastParams())
+        end)
+        if okRay and hit and (hit.Position - camCF.Position).Magnitude < dist - 0.9 then
+            visible = false
+        end
+    end
+    if view.Visible ~= visible then view.Visible = visible end
+    if not visible then return end
+    viewCam.CFrame = camCF
+    viewCam.FieldOfView = tonumber(cam.FieldOfView) or 70
     local t = tick()
     local animate = C.customCharacterAnimate ~= false
     local bob = animate and (math.sin(t * 4.4) * 0.07) or 0
@@ -4095,7 +4186,6 @@ function __VH.gunCollectParts()
     local function addPart(p)
         if #parts >= 96 or seen[p] or not p or not p.Parent then return end
         if not p:IsA("BasePart") then return end
-        if p.Name == "VantaChar_Root" or string.find(p.Name, "VantaChar", 1, true) then return end
         seen[p] = true
         parts[#parts + 1] = p
     end
@@ -4144,10 +4234,10 @@ function __VH.gunCollectParts()
         for _, m in ipairs(Workspace:GetChildren()) do
             scanned = scanned + 1
             if scanned > 600 or #parts >= 96 then break end
-            if (m:IsA("Model") or m:IsA("Tool")) and m.Name ~= CUSTOM_MODEL_NAME then
+            if (m:IsA("Model") or m:IsA("Tool")) then
                 local okPlayer = m:IsA("Model") and Players:GetPlayerFromCharacter(m) ~= nil
                 local hasHum = m:FindFirstChildOfClass("Humanoid") ~= nil
-                if not okPlayer and not hasHum and isWeaponName(m.Name) and not m:FindFirstChild("VantaChar_Root", true) then
+                if not okPlayer and not hasHum and isWeaponName(m.Name) then
                     local near = false
                     local okPivot, pivot = pcall(function() return m:GetPivot().Position end)
                     if okPivot and pivot then
@@ -5577,9 +5667,8 @@ S.MOVEMENT_SAFE = MOVEMENT_SAFE
 
 function __VH.noclipEligibleParts(char, includeTools)
     local list = {}
-    local custom = Workspace:FindFirstChild("VantaCustomCharacter")
     for _, d in ipairs(char:GetDescendants()) do
-        if d:IsA("BasePart") and not (custom and d:IsDescendantOf(custom)) then
+        if d:IsA("BasePart") then
             local inTool = d:FindFirstAncestorOfClass("Tool") ~= nil
             local inAcc = d:FindFirstAncestorOfClass("Accessory") ~= nil
             if includeTools or (not inTool and not inAcc) then
@@ -5665,7 +5754,7 @@ function __VH.noclipOverlapParams(char)
     params.FilterType = Enum.RaycastFilterType.Exclude
     local ignore = {}
     if char then ignore[#ignore + 1] = char end
-    for _, name in ipairs({ "Effects", "Loot", "Zones", "VantaCustomCharacter" }) do
+    for _, name in ipairs({ "Effects", "Loot", "Zones" }) do
         local obj = Workspace:FindFirstChild(name)
         if obj then ignore[#ignore + 1] = obj end
     end
@@ -5695,7 +5784,7 @@ function __VH.rrGroundProbe(char, root)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     local ignore = { char }
-    for _, name in ipairs({ "VantaCustomCharacter", "Effects", "Loot", "Zones" }) do
+    for _, name in ipairs({ "Effects", "Loot", "Zones" }) do
         local obj = Workspace:FindFirstChild(name)
         if obj then ignore[#ignore + 1] = obj end
     end
@@ -5772,8 +5861,6 @@ function __VH.smartNoclipStep(char, hum, root, dt)
                 local params = RaycastParams.new()
                 params.FilterType = Enum.RaycastFilterType.Exclude
                 local ignore = { char }
-                local custom = Workspace:FindFirstChild("VantaCustomCharacter")
-                if custom then ignore[#ignore + 1] = custom end
                 params.FilterDescendantsInstances = ignore
                 params.IgnoreWater = true
                 return Workspace:Raycast(from, dir * 3.4, params)
@@ -8474,7 +8561,7 @@ function __VH.buildUI()
             S.saveDirty = true
             __VH.toast("custom character cleared")
         end },
-        { "info", "Custom Character replaces only what YOU see on your own avatar: a local rig (Tung Tung Tung Sahur, Neon Runner, Golden Pharaoh, Frost Warden, Crimson Oni) is welded to HumanoidRootPart while your real body parts are hidden with LocalTransparencyModifier. Tung Tung Tung Sahur is the wooden kentongan log creature with big eyes, a toothy grin, bare feet, and a wooden bat that swings with the idle animation. Nothing is sent to the server, hitboxes and damage stay on your real character, and the rig auto-rebuilds on respawn and clears on None or unload." },
+        { "info", "Custom Character replaces only what YOU see on your own avatar: a local rig (Tung Tung Tung Sahur, Neon Runner, Golden Pharaoh, Frost Warden, Crimson Oni) is drawn in a hidden ViewportFrame overlay in the same protected parent as this menu, aligned to the active camera and placed at HumanoidRootPart each frame. Nothing is added to Workspace and no character part property is written; the real avatar stays untouched underneath, and the overlay hides in first person or when world geometry blocks sight of your character. Tung Tung Tung Sahur is the wooden kentongan log creature with big eyes, a toothy grin, bare feet, and a wooden bat that swings with the idle animation. Nothing is sent to the server, hitboxes and damage stay on your real character, and the rig auto-rebuilds on respawn and clears on None or unload." },
         { "section", "Gun Color (Local Visual)" },
         { "dropdown", "gunColor", "Gun Color", S.gunColorPresets },
         { "dropdown", "gunColorStyle", "Finish Style", S.gunStyles },
@@ -11285,6 +11372,7 @@ function __VH.teardown()
     S.autoKillTarget = nil
     if S.AK then S.AK.target = nil end
     pcall(function() if S.clearCustomCharacter then S.clearCustomCharacter() end end)
+    pcall(function() if __VH.ccDestroyLayer then __VH.ccDestroyLayer() end end)
     pcall(function() if S.clearGunColor then S.clearGunColor() end end)
     S.rageShots = {}
     S.promptHolds = {}

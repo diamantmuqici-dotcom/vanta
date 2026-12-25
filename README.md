@@ -67,7 +67,7 @@ The CONFIG tab exposes 51 shared hit/kill sound presets, led by `neverlose`, `ga
 
 The CUSTOMIZATION tab is client-local visuals only — nothing is written to network state, hitboxes or damage stay on your real character.
 
-- **Custom Character** replaces what you see on your own avatar. Rigs: `Tung Tung Tung Sahur` (wooden kentongan log body, big cartoon eyes, toothy grin, bare feet and a swinging wooden bat), `Neon Runner`, `Golden Pharaoh`, `Frost Warden`, `Crimson Oni`. The rig is welded to `HumanoidRootPart` each frame while original body parts are hidden via `LocalTransparencyModifier` (equipped Tools stay visible). Idle bob and bat swing can be toggled; the rig rebuilds on respawn and restores on `None`, config reload or unload.
+- **Custom Character** replaces what you see on your own avatar. Rigs: `Tung Tung Tung Sahur` (wooden kentongan log body, big cartoon eyes, toothy grin, bare feet and a swinging wooden bat), `Neon Runner`, `Golden Pharaoh`, `Frost Warden`, `Crimson Oni`. The rig is rendered in a hidden `ViewportFrame` overlay under the same protected parent as the menu, with a viewport camera copying the active camera each frame and the rig placed at `HumanoidRootPart` (scaled 1.3x about the feet to cover the avatar silhouette). Nothing is added to `Workspace` and no character part properties are written; the overlay hides in first person and when world geometry blocks sight of the character. Idle bob and bat swing can be toggled; the rig rebuilds on respawn and restores on `None`, config reload or unload.
 - **Gun Color** recolors your held weapon locally. Presets: Purple, Rainbow, Cyan, Gold, Crimson, Emerald, Pink, Ice, Fire, Galaxy, Toxic, Void and Custom hex (`#RRGGBB`). Styles: Matte, Neon, Metallic, Glow (adds a Highlight glow). Animated presets run at the Animated Color Speed slider; Gun Aura Particles adds a ParticleEmitter. Original Color and Material are restored on Off, unequip/despawn, config reload or unload. Scans the equipped Tool, CurrentCamera viewmodel, and nearby weapon models matching the equipped weapon Id/Name.
 
 ## Rage / Auto Kill Ammo Guard
@@ -101,7 +101,7 @@ The CUSTOMIZATION tab is client-local visuals only — nothing is written to net
 
 ## Smart Fly / Smart Noclip Ground Guard
 
-- Shared `rrGroundProbe` (raycast down from root, ignoring the local character, custom character, effects, loot, zones and water) plus `rrGroundGuard` keep both smart movement modes above the floor.
+- Shared `rrGroundProbe` (raycast down from root, ignoring the local character, effects, loot, zones and water) plus `rrGroundGuard` keep both smart movement modes above the floor.
 - Smart Fly: inertia Lerp + hover, clamps downward velocity at 2.9 studs above the detected/remembered floor, refuses down input at the floor and snaps up if the character is ever below it. `voidProtect` shares the same floor bound.
 - Smart Noclip: phases body/torso/limb parts only while overlapping or moving into geometry, restores `CanCollide` on open ground, skips Tools and accessories, and runs the ground guard every frame while noclip is active (classic noclip too) so phasing never sinks the character underground. Last known floor Y is remembered as a fallback when no floor is under the root.
 
